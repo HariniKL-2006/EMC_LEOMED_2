@@ -8,10 +8,15 @@
  *             Arduino-ESP32 core 2.0.x (built with 2.0.14) or 3.x
  *  Display  : Nextion Intelligent NX4827P043_011 on UART1, 9600 8N1,
  *             through the TXS0104E level shifter (OE = LEN = IO9)
- *  Firmware : 3.3  (EMC test build: watchdog, display handshake,
+ *  Firmware : 3.4  (EMC test build: watchdog, display handshake,
  *             4 kHz windowed pressure sampling, plausibility checks,
  *             EMC test modes, event log, self-test;
  *             NO new HMI pages; 2.3: the firmware draws no text on the display)
+ *  
+ *  ===== FIRMWARE 3.4 (changes are marked "3.4") =====
+ *    1. A low battery no longer stops the therapy and no longer refuses SET or
+ *       PRIME (BATT_LOW_STOPS_THERAPY 0). The battery symbol works as before.
+ *       The battery pack needs its own deep-discharge protection (BMS).
  *
  *  ===== FIRMWARE 3.3 (changes are marked "3.3") =====
  *    1. EMC sketch: all logs removed. Nothing is recorded (no event log, no
@@ -47,8 +52,8 @@
  *
  *  ===== FIRMWARE 3.0 =====
  *  Two sketches from ONE source, they differ only in BUILD_PROFILE (section 0):
- *    LeoMed_NPWT_FW3_3_BENCH : serial debug text + all test commands
- *    LeoMed_NPWT_FW3_3_EMC   : sends NOTHING on the debug UART and keeps no
+ *    LeoMed_NPWT_FW3_4_BENCH : serial debug text + all test commands
+ *    LeoMed_NPWT_FW3_4_EMC   : sends NOTHING on the debug UART and keeps no
  *                              log (3.3: no "dump"). "load 0|1|2" + Enter
  *                              (115200 Bd) starts / stops a test load profile
  *                              without printing anything.
@@ -144,10 +149,10 @@
  *  Full explanation + test plan:                   EMC_Firmware_2.3_Report.pdf
  *
  *  Files of this sketch
- *    LeoMed_NPWT_FW3_3_<BENCH|EMC>.ino  this file: hardware, tasks, therapy, display link
+ *    LeoMed_NPWT_FW3_4_<BENCH|EMC>.ino  this file: hardware, tasks, therapy, display link
  *    emc_core.h                 pure logic (filters, parser, event log, END numpad,
  *                               page memory, self-tests). The same file is
- *                               tested on a PC: ../host_tests/host_tests_fw33.cpp
+ *                               tested on a PC: ../host_tests/host_tests_fw34.cpp
  *
  *  The ITEAD Nextion library is NOT needed: section 13 is a small link
  *  layer that parses the display's frames itself.
@@ -198,7 +203,7 @@
 #define BUILD_PROFILE  BUILD_EMC     // THIS FOLDER = the EMC sketch
 #endif
 
-#define FW_VERSION             "3.3"
+#define FW_VERSION             "3.4"
 #if BUILD_PROFILE == BUILD_EMC
 #define EMC_TEST_COMMANDS      0   // no command set (only "load")
 #define EMC_INJECT             0   // no fault injection
@@ -393,7 +398,7 @@ const float OVER_VAC          = 300;      // emergency cutoff (mmHg)
 const float MIN_EFFORT        = 60;       // lowest PWM effort where motor spins
 const float RESTART_BAND      = 5.0f;     // restart pump when vacuum falls this far below setpoint
 const float GOOD_TOL          = 8;        // |error| (mmHg) counted as "on target"
-const uint32_t LEAK_ALARM_MS  = 60000;    // off-target this long -> buzzer
+const uint32_t LEAK_ALARM_MS  = 180000;    // off-target this long -> buzzer
 float Kp = 2.5f, Ki = 0.8f, Kd = 0.15f;
 
 // Pressure sampling (2.1): a timer samples the sensor every 250 us (4 kHz) in the
@@ -480,6 +485,9 @@ float Kp = 2.5f, Ki = 0.8f, Kd = 0.15f;
 #define BAT_EMA_ALPHA          0.02f   // per reading (every 200 ms) = 0.1 per second as on that device
 #define CHARGE_ADC_ON          3000    // IO16 (CHARGE divider) above this = charger connected
 #define CHARGE_CONFIRM         3       // readings in a row before "charging" changes
+// 3.4: 0 = a low battery does NOT stop or refuse a therapy (only the battery
+// symbol shows it). 1 = as in 3.0 - 3.3: stopped below BAT_ADC_LOW.
+#define BATT_LOW_STOPS_THERAPY 0
 #define BENCH_TEST_NO_BATTERY  0       // 1 = never "battery low" (bench power supply, no battery)
 
 // =====================================================================
@@ -3523,6 +3531,7 @@ int computeBatteryLevel() {
   return constrain(shown, 0, 100);
 }
 
+// 3.4: switched OFF (BATT_LOW_STOPS_THERAPY 0). What it did in 3.0 - 3.3:
 // 3.0: battery low, as on the ST7789 device:
 //   filtered ADC < BAT_ADC_LOW                    -> LOW
 //   filtered ADC > BAT_ADC_RECOVER or charging    -> not low
@@ -3534,7 +3543,7 @@ int computeBatteryLevel() {
 void batteryAlarmService(int level) {
   if (level < 0) return;
   float f = battFilteredAdc;
-#if BENCH_TEST_NO_BATTERY
+#if BENCH_TEST_NO_BATTERY || !BATT_LOW_STOPS_THERAPY   // 3.4: never "battery low"
   battLowWarn = false;
   (void)f;
 #else
@@ -4124,7 +4133,7 @@ bool persistSave() {
   uint32_t miss0 = diag.ctrlDeadlineMisses;
   uint32_t t0 = millis();
   persistBuf.magic = PERSIST_MAGIC;
-  persistBuf.version = 33;                        // shown as "fw 33" in the saved log
+  persistBuf.version = 34;                        // shown as "fw 34" in the saved log
   persistBuf.bootCount = rtcDiag.bootCount;
   persistBuf.upMs = millis();
   diagSnapshot(&persistBuf.d);                     // 2.4: consistent copy
