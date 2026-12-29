@@ -8,11 +8,17 @@
  *             Arduino-ESP32 core 2.0.x (built with 2.0.14) or 3.x
  *  Display  : Nextion Intelligent NX4827P043_011 on UART1, 9600 8N1,
  *             through the TXS0104E level shifter (OE = LEN = IO9)
- *  Firmware : 3.4  (EMC test build: watchdog, display handshake,
+ *  Firmware : 3.5  (EMC test build: watchdog, display handshake,
  *             4 kHz windowed pressure sampling, plausibility checks,
  *             EMC test modes, event log, self-test;
  *             NO new HMI pages; 2.3: the firmware draws no text on the display)
- *  
+ *
+ *  ===== FIRMWARE 3.5 (changes are marked "3.5") =====
+ *    1. Sound flags (section 0): ALARM_60S_SOUND 0 = the 60 s pressure alarm
+ *       is silent; BUZZER_ENABLED 0 = the buzzer never sounds at all. Both are
+ *       1 (sound ON) as delivered.
+ *    2. END code changed from 135 to 1358 (4 digits).
+ *
  *  ===== FIRMWARE 3.4 (changes are marked "3.4") =====
  *    1. A low battery no longer stops the therapy and no longer refuses SET or
  *       PRIME (BATT_LOW_STOPS_THERAPY 0). The battery symbol works as before.
@@ -52,8 +58,8 @@
  *
  *  ===== FIRMWARE 3.0 =====
  *  Two sketches from ONE source, they differ only in BUILD_PROFILE (section 0):
- *    LeoMed_NPWT_FW3_4_BENCH : serial debug text + all test commands
- *    LeoMed_NPWT_FW3_4_EMC   : sends NOTHING on the debug UART and keeps no
+ *    LeoMed_NPWT_FW3_5_BENCH : serial debug text + all test commands
+ *    LeoMed_NPWT_FW3_5_EMC   : sends NOTHING on the debug UART and keeps no
  *                              log (3.3: no "dump"). "load 0|1|2" + Enter
  *                              (115200 Bd) starts / stops a test load profile
  *                              without printing anything.
@@ -149,10 +155,10 @@
  *  Full explanation + test plan:                   EMC_Firmware_2.3_Report.pdf
  *
  *  Files of this sketch
- *    LeoMed_NPWT_FW3_4_<BENCH|EMC>.ino  this file: hardware, tasks, therapy, display link
+ *    LeoMed_NPWT_FW3_5_<BENCH|EMC>.ino  this file: hardware, tasks, therapy, display link
  *    emc_core.h                 pure logic (filters, parser, event log, END numpad,
  *                               page memory, self-tests). The same file is
- *                               tested on a PC: ../host_tests/host_tests_fw34.cpp
+ *                               tested on a PC: ../host_tests/host_tests_fw35.cpp
  *
  *  The ITEAD Nextion library is NOT needed: section 13 is a small link
  *  layer that parses the display's frames itself.
@@ -203,7 +209,7 @@
 #define BUILD_PROFILE  BUILD_EMC     // THIS FOLDER = the EMC sketch
 #endif
 
-#define FW_VERSION             "3.4"
+#define FW_VERSION             "3.5"
 #if BUILD_PROFILE == BUILD_EMC
 #define EMC_TEST_COMMANDS      0   // no command set (only "load")
 #define EMC_INJECT             0   // no fault injection
@@ -251,6 +257,15 @@
 // 60 s pressure alarm sounds. NOTE: IEC 60601-1-8 normally expects technical
 // alarms to be signalled. Set to 1 to give them the short beep (every 1.5 s).
 #define TECH_ALARM_SOUND       0
+// 3.5: sound flags. 1 = sound on, 0 = silent. The pressure alarm is still
+// DETECTED with 0 (BENCH: "status", "log"); only the sound is missing.
+// WARNING: with 0 nobody hears that the pressure is lost. For EMC / bench
+// tests only, never for use on a patient.
+#define ALARM_60S_SOUND        1   // the beep after 60 s off the set pressure
+#define BUZZER_ENABLED         1   // 0 = no sound at all (alarm, test load, "buzz")
+#if !ALARM_60S_SOUND || !BUZZER_ENABLED
+#pragma message("NOTE: the 60 s pressure alarm is SILENT in this build")
+#endif
 #define EMC_SLOW_EDGES         1   // 1 = lower GPIO drive strength on switching outputs (slower edges)
 #define NEX_COUNT_UART_ERRORS  1   // 1 = count UART framing / overflow errors on the display link
 #define EMC_CPU_MHZ            160 // CPU clock. 160 instead of 240: weaker clock harmonics, plenty of margin
@@ -323,7 +338,7 @@ const float BATT_CAL_GAIN   = 1.0f;
 #define COL_RED                63488
 #define COL_AMBER              64512
 // 3.2: END opens the numpad; this code stops the therapy (see uiEndTherapy).
-#define END_CODE               "135" // digits only, 1 to 8 of them
+#define END_CODE               "1358" // digits only, 1 to 8 of them
 #define END_PAD_TIMEOUT_MS     20000 // no key for this long: back to the therapy page, therapy continues
 #define END_PAD_CHECK_MS       1000  // how often "is the numpad still shown?" is checked
 #define KEYPAD_INPUT_ID        19    // component id of the text "input" on page keybdB
@@ -3009,7 +3024,7 @@ void uiFresvaaSet() {
   sendCtrl(c);
 }
 
-// 3.2: END opens the numpad, the code END_CODE (3.3: 135) stops the therapy.
+// 3.2: END opens the numpad, the code END_CODE (3.5: 1358) stops the therapy.
 //   Before 3.2 END had to be held for 5 s; that is removed.
 //     - code typed ..................... the normal safe stop (CMD_STOP), home page
 //     - X / 20 s without a key ......... numpad closes, therapy continues
@@ -3370,7 +3385,7 @@ void buzzerAndMuteTask(void* pv) {
     // 2.3: ONLY the clinical pressure alarm sounds. Technical faults (sensor,
     // display link, settings, plausibility, battery, resume blocked) are kept
     // as flags + event log entries, without the buzzer.
-    bool want = clinical;
+    bool want = clinical && ALARM_60S_SOUND;     // 3.5
 #if TEST_PROFILE_BUZZER
     if (testProfile && loadBuzz) want = true;   // 3.0: buzzer as a test load (pulses only)
 #endif
@@ -3383,6 +3398,8 @@ void buzzerAndMuteTask(void* pv) {
 #if EMC_INJECT
     if (testBuzzUntil != 0 && (int32_t)(testBuzzUntil - millis()) > 0) want = true;   // "buzz <ms>" test command
 #endif
+
+    if (!BUZZER_ENABLED) want = false;           // 3.5: everything silent
 
     if (want && !toneOn)       { tone(BUZZER_PIN, BUZZER_FREQ); toneOn = true; }
     else if (!want && toneOn)  { noTone(BUZZER_PIN);            toneOn = false; }
@@ -3926,6 +3943,7 @@ void runTestCommand(const char* cmd) {
                   pressureOk ? "on target" : "OFF target",
                   (unsigned long)((motorflag == 1 && !pressureOk) ? (millis() - badSince) / 1000 : 0));
     Serial.printf("[STATUS] BUZZER alarm (pressure 60 s): %s%s\n", buzzeron == 1 ? "ON" : "off",
+                  (!ALARM_60S_SOUND || !BUZZER_ENABLED) ? " (sound switched off by flag)" :
                   (buzzeron == 1 && buzzerSilenced) ? " (muted)" : "");
     Serial.printf("[STATUS] silent faults: sensor %d, display link lost %d, settings %d, plausibility %d, "
                   "battery low %d / critical %d, resume blocked %d\n",
@@ -4133,7 +4151,7 @@ bool persistSave() {
   uint32_t miss0 = diag.ctrlDeadlineMisses;
   uint32_t t0 = millis();
   persistBuf.magic = PERSIST_MAGIC;
-  persistBuf.version = 34;                        // shown as "fw 34" in the saved log
+  persistBuf.version = 35;                        // shown as "fw 35" in the saved log
   persistBuf.bootCount = rtcDiag.bootCount;
   persistBuf.upMs = millis();
   diagSnapshot(&persistBuf.d);                     // 2.4: consistent copy
